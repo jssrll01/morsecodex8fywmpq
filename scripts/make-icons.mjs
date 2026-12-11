@@ -1,116 +1,86 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const outDir = path.join(root, 'public', 'icons');
-fs.mkdirSync(outDir, { recursive: true });
+if (!fs.existsSync('public/icons')) {
+  console.error('public/icons not found. Run this from the project root (~/codex).');
+  process.exit(1);
+}
 
-const C1 = [255, 194, 71];
-const C2 = [240, 96, 15];
-const INK = [27, 17, 9];
-// Mark: row 1 = dot + dash, row 2 = dash + dot (telegraph tape)
-const SHAPES = [
-  [0.20, 0.33, 0.32, 0.45],
-  [0.44, 0.33, 0.80, 0.45],
-  [0.20, 0.55, 0.56, 0.67],
-  [0.68, 0.55, 0.80, 0.67]
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const mix = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+const box = (x, y, cx, cy, hw, hh, r) => {
+  const qx = Math.abs(x - cx) - (hw - r), qy = Math.abs(y - cy) - (hh - r);
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+};
+
+const DOT = 100, DASH = 260, H = 100, GAP = 54;
+const layout = [
+  { y: 338, items: '.-.', a: 0.7 },
+  { y: 512, items: '-.-', a: 1 },
+  { y: 686, items: '.-.', a: 0.7 },
 ];
-
-const crcTable = (() => {
-  const t = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c >>> 0;
-  }
-  return t;
-})();
-
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 255] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
+const pills = [];
+for (const row of layout) {
+  const ws = [...row.items].map(c => (c === '.' ? DOT : DASH));
+  let x = 512 - (ws.reduce((s, w) => s + w, 0) + GAP * (ws.length - 1)) / 2;
+  for (const w of ws) { pills.push({ cx: x + w / 2, cy: row.y, hw: w / 2, hh: H / 2, a: row.a }); x += w + GAP; }
 }
 
-function chunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length);
-  const t = Buffer.from(type);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([t, data])));
-  return Buffer.concat([len, t, data, crc]);
-}
-
-function encodePng(w, h, rgba) {
-  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(w, 0);
-  ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  const stride = w * 4;
-  const raw = Buffer.alloc((stride + 1) * h);
-  for (let y = 0; y < h; y++) {
-    raw[y * (stride + 1)] = 0;
-    rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
-  }
-  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
-}
-
-function inRR(x, y, x0, y0, x1, y1, r) {
-  if (x < x0 || x > x1 || y < y0 || y > y1) return false;
-  const cx = Math.min(Math.max(x, x0 + r), x1 - r);
-  const cy = Math.min(Math.max(y, y0 + r), y1 - r);
-  const dx = x - cx;
-  const dy = y - cy;
-  return dx * dx + dy * dy <= r * r;
-}
-
-function render(size, { maskable = false, scale = 1, radius = 0.22 } = {}) {
-  const buf = Buffer.alloc(size * size * 4);
-  const SS = 3;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let r = 0, g = 0, b = 0, a = 0;
-      for (let sy = 0; sy < SS; sy++) {
-        for (let sx = 0; sx < SS; sx++) {
-          const u = (x + (sx + 0.5) / SS) / size;
-          const v = (y + (sy + 0.5) / SS) / size;
-          let col = null;
-          if (maskable || inRR(u, v, 0, 0, 1, 1, radius)) {
-            const t = (u + v) / 2;
-            col = [C1[0] + (C2[0] - C1[0]) * t, C1[1] + (C2[1] - C1[1]) * t, C1[2] + (C2[2] - C1[2]) * t];
-            const mu = (u - 0.5) / scale + 0.5;
-            const mv = (v - 0.5) / scale + 0.5;
-            for (const s of SHAPES) {
-              if (inRR(mu, mv, s[0], s[1], s[2], s[3], (s[3] - s[1]) / 2)) { col = INK; break; }
-            }
-          }
-          if (col) { r += col[0]; g += col[1]; b += col[2]; a += 1; }
-        }
-      }
-      const i = (y * size + x) * 4;
-      if (a > 0) {
-        buf[i] = Math.round(r / a);
-        buf[i + 1] = Math.round(g / a);
-        buf[i + 2] = Math.round(b / a);
-        buf[i + 3] = Math.round((a / (SS * SS)) * 255);
-      }
+const stops = [[0, [255, 186, 66]], [0.5, [255, 84, 118]], [1, [112, 52, 235]]];
+const grad = t => {
+  for (let i = 1; i < stops.length; i++) {
+    if (t <= stops[i][0]) {
+      const [t0, c0] = stops[i - 1], [t1, c1] = stops[i], u = (t - t0) / (t1 - t0);
+      return c0.map((v, k) => mix(v, c1[k], u));
     }
   }
-  return encodePng(size, size, buf);
+  return stops[2][1];
+};
+
+function render(S, full) {
+  const k = 1024 / S, px = Buffer.alloc(S * S * 4);
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    const x = (i + 0.5) * k, y = (j + 0.5) * k;
+    let c = grad(clamp((x + y) / 2048));
+    const g = clamp(1 - Math.hypot(x - 240, y - 170) / 760);
+    c = c.map(v => mix(v, 255, 0.3 * g * g));
+    const s = smooth(520, 1100, y);
+    c = c.map(v => v * (1 - 0.16 * s));
+    let sh = 0;
+    for (const p of pills) sh = Math.max(sh, 0.34 * p.a * (1 - smooth(-30, 54, box(x, y - 24, p.cx, p.cy, p.hw, p.hh, p.hh))));
+    c = [mix(c[0], 54, sh), mix(c[1], 8, sh), mix(c[2], 92, sh)];
+    for (const p of pills) {
+      const cov = clamp(0.5 - box(x, y, p.cx, p.cy, p.hw, p.hh, p.hh) / k) * p.a;
+      if (cov <= 0) continue;
+      const t = clamp((y - (p.cy - p.hh)) / (2 * p.hh));
+      const f = [255, mix(255, 228, t), mix(255, 208, t)];
+      c = c.map((v, n) => mix(v, f[n], cov));
+    }
+    const alpha = full ? 1 : clamp(0.5 - box(x, y, 512, 512, 512, 512, 232) / k);
+    const o = (j * S + i) * 4;
+    px[o] = Math.round(c[0]); px[o + 1] = Math.round(c[1]); px[o + 2] = Math.round(c[2]); px[o + 3] = Math.round(alpha * 255);
+  }
+  return px;
 }
 
-for (const s of [72, 96, 128, 144, 152, 192, 384, 512]) {
-  fs.writeFileSync(path.join(outDir, 'icon-' + s + '.png'), render(s));
-  console.log('icon-' + s + '.png');
-}
-for (const s of [192, 512]) {
-  fs.writeFileSync(path.join(outDir, 'maskable-' + s + '.png'), render(s, { maskable: true, scale: 0.8 }));
-  console.log('maskable-' + s + '.png');
-}
-fs.writeFileSync(path.join(root, 'public', 'apple-touch-icon.png'), render(180, { maskable: true, scale: 0.86 }));
-fs.writeFileSync(path.join(root, 'public', 'favicon.png'), render(48));
-console.log('apple-touch-icon.png, favicon.png');
+const crcT = new Uint32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc = b => { let c = 0xffffffff; for (const v of b) c = crcT[(c ^ v) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const chunk = (t, d) => {
+  const len = Buffer.alloc(4); len.writeUInt32BE(d.length);
+  const td = Buffer.concat([Buffer.from(t), d]);
+  const cr = Buffer.alloc(4); cr.writeUInt32BE(crc(td));
+  return Buffer.concat([len, td, cr]);
+};
+const png = (S, px) => {
+  const row = S * 4 + 1, raw = Buffer.alloc(row * S);
+  for (let y = 0; y < S; y++) px.copy(raw, y * row + 1, y * S * 4, (y + 1) * S * 4);
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(S, 0); ihdr.writeUInt32BE(S, 4); ihdr[8] = 8; ihdr[9] = 6;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+};
+
+const targets = [72, 96, 128, 144, 152, 192, 384, 512].map(s => [`public/icons/icon-${s}.png`, s, false]);
+targets.push(['public/icons/maskable-192.png', 192, true], ['public/icons/maskable-512.png', 512, true],
+  ['public/apple-touch-icon.png', 180, true], ['public/favicon.png', 64, false]);
+for (const [f, s, full] of targets) { fs.writeFileSync(f, png(s, render(s, full))); console.log('wrote', f); }
