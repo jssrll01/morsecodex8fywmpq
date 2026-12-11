@@ -7,7 +7,7 @@
   padding: calc(var(--safe-t) + var(--sp-5)) max(var(--sp-5), var(--safe-r)) calc(var(--nav-h) + var(--safe-b) + var(--sp-7)) max(var(--sp-5), var(--safe-l));
 }
 
-.page-enter { animation: page-in var(--dur-3) var(--ease) both; will-change: transform, opacity; }
+.page-enter { animation: page-in var(--dur-3) var(--ease) backwards; }
 
 .page-head { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-5); }
 .page-ic { width: 46px; height: 46px; border-radius: var(--r-md); display: grid; place-items: center; background: var(--accent-grad); color: var(--on-accent); flex: none; box-shadow: var(--shadow-accent); }
